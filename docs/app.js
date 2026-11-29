@@ -5,13 +5,15 @@
  * שליחה: רק אחרי סנכרון מלא, בשני שלבים (ספירה → אישור), והשרת בודק שהרשימה לא השתנתה.
  */
 
-const VERSION = '1.0.2';
+const VERSION = '1.0.3';
 const LS = 'zikui.v1.';
 const FIELDS = ['caseId', 'pn', 'rma'];
 const LABELS = { caseId: 'Case ID', pn: 'Part Number', rma: 'RMA' };
 // תבניות לפי דוגמאות אמיתיות: Case 5166539780 | PN N36076-001 | RMA 0619940586010200B
+// תחילית מספר הקריאה (Case) – לשנות כאן בלבד אם משתנה
+const CASE_PREFIX = '51';
 const PATTERNS = {
-  caseId: /^\d{10}$/,
+  caseId: new RegExp('^' + CASE_PREFIX + '\\d{' + (10 - CASE_PREFIX.length) + '}$'),
   pn: /^[A-Z0-9]{5,7}-[A-Z0-9]{3}$/i,
   rma: /^\d{14,18}[A-Z]$/i
 };

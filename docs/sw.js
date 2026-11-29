@@ -1,5 +1,5 @@
 /* Service Worker – האפליקציה נפתחת גם בלי קליטה. קריאות ל-Apps Script לא עוברות כאן (POST לדומיין אחר). */
-const CACHE = 'zikui-v1.0.2';
+const CACHE = 'zikui-v1.0.3';
 const SHELL = [
   './', 'index.html', 'app.css', 'app.js', 'scanner.js', 'demo.js',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
