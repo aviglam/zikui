@@ -100,8 +100,10 @@ test('שליחה דו-שלבית מהאפליקציה – מצב בדיקה', ()
   assert.equal(env.mails[0].subject, '[בדיקה] זיכוי חלקים – משלוח 1 (3 פריטים)');
   assert.match(env.mails[0].attachments[0].html, /\*\*\* בדיקה – לא משלוח אמיתי \*\*\*/);
   assert.match(env.mails[0].attachments[0].html, /שם הטכנאי/);
-  assert.equal(env.files.length, 1);
-  assert.equal(env.files[0].folder, 'זיכוי חלקים - בדיקות');
+  assert.equal(env.mails[0].attachments.length, 2, 'PDF + Excel');
+  assert.match(env.mails[0].attachments[1].getName(), /^\[בדיקה\] זיכוי חלקים - משלוח 1 - .*\.xlsx$/);
+  assert.deepEqual(env.files.map(f => f.folder), ['זיכוי חלקים - בדיקות', 'זיכוי חלקים - בדיקות']);
+  assert.deepEqual(env.files.map(f => f.name.slice(-4)), ['.pdf', 'xlsx']);
   assert.equal(c.state.items.length, 0, 'הרשימה נוקתה');
   assert.equal(env.sheet.getRange('F2').getValue(), '', 'גם עמודת המזהה נוקתה');
   assert.equal(env.sheet.getRange('H3').getValue(), 'בדיקה', 'תאי הבקרה נשארו');
@@ -110,6 +112,7 @@ test('שליחה דו-שלבית מהאפליקציה – מצב בדיקה', ()
   assert.equal(env.docProps.getProperty('shipNo_test'), '1');
   assert.equal(env.docProps.getProperty('shipNo'), null, 'המונה האמיתי לא זז');
   assert.ok(c.pdf && c.pdfName.startsWith('[בדיקה] זיכוי חלקים - משלוח 1 - '));
+  assert.ok(c.xlsx && c.xlsxName.endsWith('.xlsx'));
   assert.equal(env.api('confirm', { fp: a.arm.fp }).status, 'notArmed', 'אי אפשר לאשר פעמיים');
   assert.equal(env.lockHeld, false);
 });
@@ -165,7 +168,7 @@ test('מצב אמיתי: נמענים, בלי תגית, מונה/היסטורי�
   assert.equal(m.to, 'warehouse@example.com, office@example.com');
   assert.equal(m.subject, 'זיכוי חלקים – משלוח 1 (1 פריטים)');
   assert.doesNotMatch(m.attachments[0].html, /בדיקה – לא משלוח/);
-  assert.equal(env.files[1].folder, 'זיכוי חלקים - משלוחים');
+  assert.deepEqual(env.files.slice(2).map(f => f.folder), ['זיכוי חלקים - משלוחים', 'זיכוי חלקים - משלוחים']);
   assert.equal(env.ss.getSheetByName('היסטוריה').getLastRow(), 2);
   assert.equal(env.ss.getSheetByName('היסטוריה - בדיקות').getLastRow(), 2);
 });
@@ -238,4 +241,31 @@ test('תצוגה מקדימה והיסטוריה', () => {
   const h = env.api('history');
   assert.equal(h.mode, 'בדיקה');
   assert.deepEqual(h.shipments.map(s => [s.shipNo, s.total, s.defective, s.unused]), [[2, 1, 0, 1], [1, 2, 1, 1]]);
+});
+
+test('Excel: קובץ xlsx תקין, RMA נשמר כטקסט, ומשלוח ישן נשלח רק אליך', () => {
+  const env = ready();
+  env.api('setMode', { mode: 'אמיתי' });
+  env.api('sync', { ops: [item('a1', ...SAMPLE, 'Defective'), item('a2', '5166539781', 'N36076-002', '0619940586010200C', 'Unused')] });
+  const c = env.api('confirm', { fp: env.api('arm').arm.fp });
+  const zip = Buffer.from(c.xlsx, 'base64');
+  assert.equal(zip.readUInt32LE(0), 0x04034b50, 'zip');
+  for (const n of ['[Content_Types].xml', '_rels/.rels', 'xl/workbook.xml', 'xl/worksheets/sheet1.xml', 'xl/styles.xml']) {
+    assert.ok(zip.includes(Buffer.from(n)), 'חסר ' + n);
+  }
+  if (process.env.XLSX_OUT) require('fs').writeFileSync(process.env.XLSX_OUT, zip);
+
+  // משלוח שכבר יצא → Excel רק אליך, לא למחסן
+  const before = env.mails.length;
+  const x = env.api('exportXlsx', { shipNo: 1 });
+  assert.equal(x.ok, true, JSON.stringify(x));
+  assert.equal(x.count, 2);
+  assert.equal(env.mails.length, before + 1);
+  const m = env.mails[before];
+  assert.equal(m.to, 'you@example.com', 'רק אליך');
+  assert.equal(m.attachments.length, 1);
+  assert.match(m.subject, /Excel של משלוח 1 \(2 פריטים\)/);
+  assert.equal(env.files[env.files.length - 1].folder, 'זיכוי חלקים - משלוחים');
+  if (process.env.XLSX_OUT) require('fs').writeFileSync(process.env.XLSX_OUT.replace('.xlsx', '-hist.xlsx'), Buffer.from(x.xlsx, 'base64'));
+  assert.equal(env.api('exportXlsx', { shipNo: 99 }).ok, false);
 });

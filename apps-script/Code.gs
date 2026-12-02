@@ -102,6 +102,7 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('זיכוי חלקים')
     .addItem('שלח משלוח (עם אישור ספירה)', 'sendFromMenu')
     .addItem('תצוגה מקדימה של PDF (בלי שליחה)', 'previewPdf')
+    .addItem('שלח לי Excel של המשלוח האחרון', 'sendLastXlsxToMe')
     .addToUi();
 }
 
@@ -303,21 +304,158 @@ function doSendLocked_(rows, m) {
   const shipNo = Number(props.getProperty(m.key) || 0) + 1;
   const now = new Date();
   const pdf = buildPdf_(rows, shipNo, now, m);
+  const xlsx = buildXlsx_(rows, shipNo, now, m);
 
   MailApp.sendEmail({
     to: m.to,
     subject: `${m.tag}זיכוי חלקים – משלוח ${shipNo} (${rows.length} פריטים)`,
-    htmlBody: `<div dir="rtl" style="font-family:Arial">שלום,<br>מצורפת רשימת החלקים שנשלחו לזיכוי (${rows.length} פריטים).<br><br>תודה,<br>${SENDER_NAME}</div>`,
-    attachments: [pdf]
+    htmlBody: `<div dir="rtl" style="font-family:Arial">שלום,<br>מצורפת רשימת החלקים שנשלחו לזיכוי (${rows.length} פריטים), כ-PDF וכקובץ Excel.<br><br>תודה,<br>${SENDER_NAME}</div>`,
+    attachments: [pdf, xlsx]
   });
 
-  getFolder_(m.folder).createFile(pdf);
+  const folder = getFolder_(m.folder);
+  folder.createFile(pdf);
+  folder.createFile(xlsx);
   const hist = getHist_(m);
   hist.getRange(hist.getLastRow() + 1, 1, rows.length, 7)
     .setValues(rows.map(o => [shipNo, now, o.v[0], o.v[1], o.v[2], o.v[3], o.v[4]]));
   sh.getRange(2, 1, sh.getMaxRows() - 1, ID_COL).clearContent();
   props.setProperty(m.key, String(shipNo));
-  return { shipNo, pdf };
+  return { shipNo, pdf, xlsx };
+}
+
+/* ---------- Excel ---------- */
+
+/**
+ * קובץ xlsx נבנה ידנית (XML + zip) – בלי הרשאות נוספות ובלי קובץ זמני ב-Drive.
+ * אותו תוכן כמו ה-PDF: כותרת, משלוח, תאריך, טכנאי, ספירה לפי מצב, טבלה ממוספרת, מימין לשמאל.
+ * המספרים נשמרים כטקסט – כדי ש-RMA שמתחיל ב-0 לא יאבד אפסים.
+ */
+function buildXlsx_(rows, shipNo, date, m) {
+  const tz = Session.getScriptTimeZone();
+  const d = Utilities.formatDate(date, tz, 'dd/MM/yyyy');
+  const k = counts_(rows);
+  const x = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const col = i => 'ABCDE'[i];
+  const str = (r, i, v, s) => `<c r="${col(i)}${r}" t="inlineStr"${s ? ` s="${s}"` : ''}><is><t xml:space="preserve">${x(v)}</t></is></c>`;
+  const num = (r, i, v, s) => `<c r="${col(i)}${r}"${s ? ` s="${s}"` : ''}><v>${v}</v></c>`;
+
+  const out = [];
+  let r = 0;
+  const line = (text, s) => { r++; out.push(`<row r="${r}">${str(r, 0, text, s)}</row>`); };
+  if (m.tag) line('*** בדיקה – לא משלוח אמיתי ***', 4);
+  line('רשימת חלקים לזיכוי', 1);
+  line(`משלוח מס' ${shipNo}  |  תאריך: ${d}  |  טכנאי: ${SENDER_NAME}`);
+  line(`סה"כ פריטים: ${k.total}  |  Defective: ${k.defective}  |  Unused: ${k.unused}`);
+  r++;
+  const head = r + 1;
+  r++;
+  out.push(`<row r="${r}">` + ['#', 'Case ID', 'Part Number', 'RMA', 'מצב'].map((h, i) => str(r, i, h, 2)).join('') + '</row>');
+  rows.forEach((o, n) => {
+    r++;
+    out.push(`<row r="${r}">${num(r, 0, n + 1, 3)}` + [0, 1, 2, 3].map(j => str(r, j + 1, o.v[j], 3)).join('') + '</row>');
+  });
+
+  const sheet = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    `<sheetViews><sheetView workbookViewId="0" rightToLeft="1"><pane ySplit="${head}" topLeftCell="A${head + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` +
+    '<cols><col min="1" max="1" width="6" customWidth="1"/><col min="2" max="2" width="16" customWidth="1"/>' +
+    '<col min="3" max="3" width="18" customWidth="1"/><col min="4" max="4" width="24" customWidth="1"/><col min="5" max="5" width="13" customWidth="1"/></cols>' +
+    `<sheetData>${out.join('')}</sheetData>` +
+    (rows.length ? `<autoFilter ref="A${head}:E${head + rows.length}"/>` : '') +
+    '<pageSetup orientation="portrait" fitToWidth="1" fitToHeight="0"/></worksheet>';
+
+  const styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    '<fonts count="4"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="14"/><name val="Arial"/></font>' +
+    '<font><b/><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><color rgb="FFCC0000"/><name val="Arial"/></font></fonts>' +
+    '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFE8E8E8"/><bgColor indexed="64"/></patternFill></fill></fills>' +
+    '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>' +
+    '<border><left style="thin"><color rgb="FF888888"/></left><right style="thin"><color rgb="FF888888"/></right>' +
+    '<top style="thin"><color rgb="FF888888"/></top><bottom style="thin"><color rgb="FF888888"/></bottom><diagonal/></border></borders>' +
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+    '<cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+    '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>' +
+    '<xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>' +
+    '<xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>' +
+    '<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>' +
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+
+  const part = (name, xml) => Utilities.newBlob(xml, 'application/xml', name);
+  const files = [
+    part('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'),
+    part('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'),
+    part('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      `<sheets><sheet name="משלוח ${x(shipNo)}" sheetId="1" r:id="rId1"/></sheets>` +
+      (rows.length ? `<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'משלוח ${x(shipNo)}'!$A$${head}:$E$${head + rows.length}</definedName></definedNames>` : '') +
+      '</workbook>'),
+    part('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'),
+    part('xl/worksheets/sheet1.xml', sheet),
+    part('xl/styles.xml', styles)
+  ];
+  const name = `${m.tag}זיכוי חלקים - משלוח ${shipNo} - ${Utilities.formatDate(date, tz, 'yyyy-MM-dd')}.xlsx`;
+  return Utilities.zip(files, name).setContentType(XLSX_MIME);
+}
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/** פריטי משלוח שכבר נשלח – מתוך גיליון ההיסטוריה של המצב */
+function shipmentFromHist_(m, shipNo) {
+  const h = getHist_(m);
+  const last = h.getLastRow();
+  if (last < 2) return null;
+  const v = h.getRange(2, 1, last - 1, 7).getValues().filter(r => String(r[0]) === String(shipNo));
+  if (!v.length) return null;
+  return { shipNo, date: v[0][1] instanceof Date ? v[0][1] : new Date(), rows: v.map(r => ({ v: [r[2], r[3], r[4], r[5]] })) };
+}
+
+/** Excel של משלוח שכבר יצא: נשמר בתיקייה ונשלח רק אליך (TEST_RECIPIENTS) – לא למחסן */
+function sendShipmentXlsxToMe_(m, shipNo) {
+  const s = shipmentFromHist_(m, shipNo);
+  if (!s) throw new Error(`משלוח ${shipNo} לא נמצא בהיסטוריה (${m.name})`);
+  const xlsx = buildXlsx_(s.rows, s.shipNo, s.date, m);
+  getFolder_(m.folder).createFile(xlsx);
+  MailApp.sendEmail({
+    to: TEST_RECIPIENTS,
+    subject: `${m.tag}זיכוי חלקים – Excel של משלוח ${s.shipNo} (${s.rows.length} פריטים)`,
+    htmlBody: `<div dir="rtl" style="font-family:Arial">מצורף קובץ Excel של משלוח ${s.shipNo} מתאריך ` +
+      `${Utilities.formatDate(s.date, Session.getScriptTimeZone(), 'dd/MM/yyyy')} (${s.rows.length} פריטים).<br>` +
+      'נשלח רק אליך – אפשר להעביר הלאה.</div>',
+    attachments: [xlsx]
+  });
+  return { xlsx, to: TEST_RECIPIENTS, count: s.rows.length };
+}
+
+/** תפריט: Excel של המשלוח האחרון (האחרון בזמן מבין בדיקה/אמיתי) – רק אליך */
+function sendLastXlsxToMe() {
+  let best = null;
+  Object.keys(MODES).forEach(name => {
+    const m = Object.assign({ name }, MODES[name]);
+    const h = getHist_(m);
+    const last = h.getLastRow();
+    if (last < 2) return;
+    h.getRange(2, 1, last - 1, 2).getValues().forEach(r => {
+      if (r[0] === '' || !(r[1] instanceof Date)) return;
+      if (!best || r[1] > best.date) best = { m, shipNo: r[0], date: r[1] };
+    });
+  });
+  const ss = SpreadsheetApp.getActive();
+  if (!best) { ss.toast('אין משלוחים בהיסטוריה'); return; }
+  const res = sendShipmentXlsxToMe_(best.m, best.shipNo);
+  ss.toast(`Excel של ${best.m.tag}משלוח ${best.shipNo} (${res.count} פריטים) נשלח ל-${res.to}`, 'זיכוי חלקים', 8);
 }
 
 function buildPdf_(rows, shipNo, date, m) {
@@ -434,6 +572,7 @@ const API_ = {
     return {
       status: 'sent', shipNo: res.shipNo, mode: m.name, to: m.to, counts: counts_(rows),
       pdf: Utilities.base64Encode(res.pdf.getBytes()), pdfName: res.pdf.getName(),
+      xlsx: Utilities.base64Encode(res.xlsx.getBytes()), xlsxName: res.xlsx.getName(),
       state: state_(sh)
     };
   }),
@@ -462,6 +601,13 @@ const API_ = {
     if (!rows.length) throw new Error('אין חלקים ברשימה');
     const pdf = buildPdf_(rows, 'טיוטה', new Date(), mode_(sh));
     return { pdf: Utilities.base64Encode(pdf.getBytes()), pdfName: pdf.getName() };
+  },
+
+  /** Excel של משלוח מההיסטוריה (במצב הנוכחי) – נשמר בתיקייה ונשלח רק אליך */
+  exportXlsx: req => {
+    const m = mode_(sheet_());
+    const res = sendShipmentXlsxToMe_(m, req.shipNo);
+    return { xlsx: Utilities.base64Encode(res.xlsx.getBytes()), xlsxName: res.xlsx.getName(), to: res.to, count: res.count };
   },
 
   /** משלוחים אחרונים במצב הנוכחי */

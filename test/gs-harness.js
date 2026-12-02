@@ -8,6 +8,34 @@ const crypto = require('crypto');
 function colNum(letters) { return letters.split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0); }
 function a1(r, c) { let s = ''; let n = c; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s + r; }
 
+
+/* Blob עם בייטים אמיתיים + zip אמיתי (deflate) – כדי שאפשר יהיה לפתוח את ה-xlsx שנוצר בבדיקות */
+const zlib = require('zlib');
+function fileBlob(buf, type, name) {
+  const b = {
+    _buf: buf, getName: () => name, setName: n => { name = n; return b; },
+    getContentType: () => type, setContentType: t => { type = t; return b; },
+    getBytes: () => [...buf].map(x => (x > 127 ? x - 256 : x))
+  };
+  return b;
+}
+const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc32 = buf => { let c = 0xFFFFFFFF; for (const x of buf) c = CRC[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function zip(entries) {
+  const locals = [], centrals = []; let off = 0;
+  for (const [name, data] of entries) {
+    const n = Buffer.from(name, 'utf8'), comp = zlib.deflateRawSync(data), crc = crc32(data);
+    const h = Buffer.alloc(30); h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(0x800, 6); h.writeUInt16LE(8, 8);
+    h.writeUInt32LE(crc, 14); h.writeUInt32LE(comp.length, 18); h.writeUInt32LE(data.length, 22); h.writeUInt16LE(n.length, 26);
+    const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(0x800, 8); c.writeUInt16LE(8, 10);
+    c.writeUInt32LE(crc, 16); c.writeUInt32LE(comp.length, 20); c.writeUInt32LE(data.length, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(off, 42);
+    locals.push(h, n, comp); centrals.push(c, n); off += 30 + n.length + comp.length;
+  }
+  const cd = Buffer.concat(centrals), e = Buffer.alloc(22);
+  e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(entries.length, 8); e.writeUInt16LE(entries.length, 10); e.writeUInt32LE(cd.length, 12); e.writeUInt32LE(off, 16);
+  return Buffer.concat([...locals, cd, e]);
+}
+
 const chain = () => new Proxy({}, { get: (t, p) => (p === 'build' ? () => ({}) : () => chain()) });
 
 class FakeSheet {
@@ -120,13 +148,14 @@ function makeEnv({ maxRows = 200 } = {}) {
         const p = n => String(n).padStart(2, '0');
         return f.replace('yyyy', d.getFullYear()).replace('MM', p(d.getMonth() + 1)).replace('dd', p(d.getDate()));
       },
-      newBlob: (html) => ({
+      newBlob: (data, type, name) => (type && type !== 'text/html' ? fileBlob(Buffer.from(String(data), 'utf8'), type, name) : {
         getAs: () => {
           let name = 'x.pdf';
-          const blob = { html, setName: n => { name = n; return blob; }, getName: () => name, getBytes: () => [...Buffer.from('%PDF-fake ' + html.length)] };
+          const html = data; const blob = { html, setName: n => { name = n; return blob; }, getName: () => name, getBytes: () => [...Buffer.from('%PDF-fake ' + html.length)] };
           return blob;
         }
-      })
+      }),
+      zip: (blobs, name) => fileBlob(zip(blobs.map(b => [b.getName(), b._buf])), 'application/zip', name)
     },
     MailApp: { sendEmail: o => { if (env.mailFail) throw new Error('Service invoked too many times'); mails.push(o); } },
     DriveApp: {

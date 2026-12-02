@@ -5,7 +5,7 @@
  * שליחה: רק אחרי סנכרון מלא, בשני שלבים (ספירה → אישור), והשרת בודק שהרשימה לא השתנתה.
  */
 
-const VERSION = '1.0.3';
+const VERSION = '1.0.4';
 const LS = 'zikui.v1.';
 const FIELDS = ['caseId', 'pn', 'rma'];
 const LABELS = { caseId: 'Case ID', pn: 'Part Number', rma: 'RMA' };
@@ -538,12 +538,14 @@ async function confirmSend() {
     if (res.status === 'sent') {
       send.arm = null;
       send.pdf = res.pdf ? { b64: res.pdf, name: res.pdfName } : null;
+      send.xlsx = res.xlsx ? { b64: res.xlsx, name: res.xlsxName, type: XLSX } : null;
       const nodes = [el('div', 'big-ok', '✅'),
         el('p', 'send-count', `${res.mode === 'בדיקה' ? '[בדיקה] ' : ''}משלוח ${res.shipNo} נשלח`),
         el('p', '', summaryText(res.counts)),
         el('p', 'muted', 'נשלח ל: ' + res.to),
         el('p', 'muted', 'הרשימה נוקתה ונשמרה בהיסטוריה.')];
       const acts = [['סגור', 'primary', () => closeSend(false)]];
+      if (send.xlsx) acts.unshift(['שתף Excel…', 'ghost', () => sharePdf(send.xlsx)]);
       if (send.pdf) acts.unshift(['שתף PDF…', 'ghost', () => sharePdf(send.pdf)]);
       sendView('נשלח', nodes, acts);
       buzz([40, 60, 40]);
@@ -577,26 +579,30 @@ function showSendError(e, duringSend) {
 
 /* ---------- PDF ---------- */
 
-function pdfBlob(b64) {
+const PDF = 'application/pdf';
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function pdfBlob(b64, type) {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type: 'application/pdf' });
+  return new Blob([bytes], { type: type || PDF });
 }
 
+/** שיתוף קובץ (PDF או Excel) – p = { b64, name, type? } */
 async function sharePdf(p) {
-  const file = new File([pdfBlob(p.b64)], p.name, { type: 'application/pdf' });
+  const file = new File([pdfBlob(p.b64, p.type)], p.name, { type: p.type || PDF });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file], title: p.name }); } catch (_) { /* בוטל */ }
   } else {
-    showPdf(p, 'PDF');
+    showPdf(p, p.type === XLSX ? 'Excel' : 'PDF');
   }
 }
 
 let pdfUrl = null;
 function showPdf(p, title) {
   if (pdfUrl) URL.revokeObjectURL(pdfUrl);
-  pdfUrl = URL.createObjectURL(pdfBlob(p.b64));
+  pdfUrl = URL.createObjectURL(pdfBlob(p.b64, p.type));
   $('#pdfTitle').textContent = title;
   $('#pdfName').textContent = p.name;
   const a = $('#pdfOpen');
@@ -638,18 +644,42 @@ async function openHistory() {
     if (!res.shipments.length) { body.textContent = 'עוד לא נשלחו משלוחים במצב הזה.'; return; }
     const t = el('table', 'hist');
     const hr = el('tr');
-    ['#', 'תאריך', 'סה"כ', 'Defective', 'Unused'].forEach(h => hr.appendChild(el('th', '', h)));
+    ['#', 'תאריך', 'סה"כ', 'Defective', 'Unused', ''].forEach(h => hr.appendChild(el('th', '', h)));
     t.appendChild(hr);
     res.shipments.forEach(s => {
       const tr = el('tr');
       const d = new Date(s.date);
       [s.shipNo, isNaN(d) ? s.date : d.toLocaleDateString('he-IL'), s.total, s.defective, s.unused]
         .forEach(v => tr.appendChild(el('td', '', String(v))));
+      const td = el('td');
+      const b = el('button', 'btn ghost xl-btn', 'Excel');
+      b.type = 'button';
+      b.setAttribute('aria-label', `Excel של משלוח ${s.shipNo} – נשלח אליך במייל`);
+      b.addEventListener('click', () => exportXlsx(s.shipNo, b));
+      td.appendChild(b);
+      tr.appendChild(td);
       t.appendChild(tr);
     });
     body.appendChild(t);
+    body.appendChild(el('p', 'muted small', 'Excel: נוצר מהמשלוח, נשמר בתיקייה ב-Drive ונשלח רק אליך במייל.'));
   } catch (e) {
     body.textContent = e instanceof NetError ? 'אין קליטה – היסטוריה דורשת חיבור.' : e.message;
+  }
+}
+
+async function exportXlsx(shipNo, btn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '…';
+  try {
+    const res = await api('exportXlsx', { shipNo });
+    toast(`Excel של משלוח ${shipNo} נשלח אליך (${res.to})`, 'ok', 3500);
+    showPdf({ b64: res.xlsx, name: res.xlsxName, type: XLSX }, `Excel – משלוח ${shipNo}`);
+  } catch (e) {
+    toast(e instanceof NetError ? 'אין קליטה – Excel דורש חיבור' : e.message, 'err', 4000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Excel';
   }
 }
 

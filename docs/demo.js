@@ -83,6 +83,7 @@ const Demo = (() => {
       const m = MODES[D.mode];
       return { pdf: makePdf(D.items, 'DRAFT', m), pdfName: `${m.tag}זיכוי חלקים - טיוטה.pdf` };
     },
+    exportXlsx: () => { throw new Error('בהדגמה אין Excel – זמין רק מול הגיליון האמיתי'); },
     history: () => ({
       mode: D.mode,
       shipments: D.hist[D.mode].slice().reverse().map(s => ({ shipNo: s.shipNo, date: s.date, total: s.c.total, defective: s.c.defective, unused: s.c.unused }))

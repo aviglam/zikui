@@ -210,6 +210,7 @@ dialog::backdrop { background: rgba(10, 15, 22, .55); }
 .hist { width: 100%; border-collapse: collapse; font-size: 14px; }
 .hist th, .hist td { border-bottom: 1px solid var(--line); padding: 6px 4px; text-align: center; }
 .hist th { color: var(--muted); font-weight: 600; }
+.hist .xl-btn { min-height: 34px; padding: 0 10px; font-size: 13px; color: var(--prod); }
 
 /* מצלמה */
 .cam-view { position: relative; background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 4 / 3; }
